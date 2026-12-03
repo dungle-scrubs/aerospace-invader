@@ -22,8 +22,9 @@ cases = [
 
 Dir.mktmpdir("macos-policy") do |dir|
   FileUtils.mkdir_p("#{dir}/.github/workflows")
-  check = lambda do |visibility, job, expected|
-    File.write("#{dir}/.github/workflows/fixture.yml", { "jobs" => { "test" => job } }.to_yaml)
+  check = lambda do |visibility, job, expected, events = "pull_request", exceptions = {}|
+    File.write("#{dir}/.github/workflows/fixture.yml", { "on" => events, "jobs" => { "test" => job } }.to_yaml)
+    File.write("#{dir}/.github/macos-runner-exceptions.yml", exceptions.to_yaml)
     output, status = Open3.capture2e({ "REPOSITORY_VISIBILITY" => visibility }, "ruby", script, chdir: dir)
     abort "Unexpected result for #{visibility} #{job.inspect}: #{output}" unless status.success? == expected
   end
@@ -34,5 +35,24 @@ Dir.mktmpdir("macos-policy") do |dir|
       check.call(visibility, { "runs-on" => "${{ matrix.runner }}", "strategy" => { "matrix" => matrix } }, visibility == "private")
     end
   end
+  job = { "runs-on" => ["self-hosted", "macos"] }
+  exceptions = { "fixture.yml" => { "test" => "Requires a Mini-only non-extractable signing key" } }
+  [
+    ["release", true],
+    ["workflow_dispatch", true],
+    [{ "push" => { "tags" => ["v*"] } }, true],
+    [{ "push" => { "branches" => ["main"] } }, true],
+    [{ "push" => { "branches" => ["main"], "tags" => ["v*"] } }, true],
+    ["push", false],
+    [{ "push" => { "branches" => ["feature/*"] } }, false],
+    ["pull_request", false],
+    ["pull_request_target", false],
+    [{ "release" => nil, "pull_request" => nil }, false],
+    ["workflow_call", false],
+    ["schedule", false]
+  ].each { |events, expected| check.call("public", job, expected, events, exceptions) }
+  check.call("public", job, false, "release", { "fixture.yml" => { "test" => " " } })
+  check.call("public", { "runs-on" => "macos-15" }, false, "release", exceptions)
+  check.call("public", job, false, "release", { "fixture.yml" => { "other" => "wrong job" } })
 end
-puts "16 macOS runner policy cases passed"
+puts "31 macOS runner policy cases passed"
