@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       matrix:
         arch: [arm64, x86_64]
@@ -44,8 +44,8 @@ jobs:
         run: |
           ARM_SHA=$(shasum -a 256 aerospace-invader-darwin-arm64/aerospace-invader-darwin-arm64.tar.gz | cut -d' ' -f1)
           X86_SHA=$(shasum -a 256 aerospace-invader-darwin-x86_64/aerospace-invader-darwin-x86_64.tar.gz | cut -d' ' -f1)
-          echo "arm64_sha=$ARM_SHA" >> $GITHUB_OUTPUT
-          echo "x86_64_sha=$X86_SHA" >> $GITHUB_OUTPUT
+          echo "arm64_sha=$ARM_SHA" >> "$GITHUB_OUTPUT"
+          echo "x86_64_sha=$X86_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload binaries to release
         uses: softprops/action-gh-release@v2
