@@ -5,6 +5,7 @@ on:
     branches: [main]
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -12,7 +13,18 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@v4
+      - id: release
+        uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           release-type: simple
+
+      # GITHUB_TOKEN-created pull requests do not start pull_request workflows.
+      # workflow_dispatch is the supported recursive-run exception, so the
+      # release branch gets the required runner-policy check.
+      - name: Check the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
+        run: gh workflow run macos-guard.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_BRANCH"
