@@ -12,6 +12,11 @@ public protocol AerospaceCommandExecutor {
     /// - Returns: Success or a typed `AerospaceError`.
     func ensureEnabled() -> Result<Void, AerospaceError>
 
+    /// Operations used by the app when a failed command must not change state.
+    func readWorkspaces() throws -> WorkspaceSnapshot
+    func select(_ workspace: String) throws
+    func toggleWorkspace() throws
+
     /// Fetch all non-empty workspaces and the currently focused one.
     /// - Returns: Tuple of workspace names and the focused workspace (if any).
     func getWorkspacesWithFocus() -> (workspaces: [String], focused: String?)
@@ -39,6 +44,32 @@ public protocol AerospaceCommandExecutor {
     /// Get the name of the currently active AeroSpace mode.
     /// - Returns: Mode name (e.g. "main"), or nil on failure.
     func getCurrentMode() -> String?
+}
+
+public struct WorkspaceSnapshot: Equatable {
+    public let workspaces: [String]
+    public let focused: String?
+
+    public init(workspaces: [String], focused: String?) {
+        self.workspaces = workspaces
+        self.focused = focused
+    }
+}
+
+// Keep existing library clients that implement the original executor protocol working.
+extension AerospaceCommandExecutor {
+    public func readWorkspaces() throws -> WorkspaceSnapshot {
+        let result = getWorkspacesWithFocus()
+        return WorkspaceSnapshot(workspaces: result.workspaces, focused: result.focused)
+    }
+
+    public func select(_ workspace: String) throws {
+        switchToWorkspace(workspace)
+    }
+
+    public func toggleWorkspace() throws {
+        workspaceBackAndForth()
+    }
 }
 
 // MARK: - Workspace Order Persistence

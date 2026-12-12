@@ -1,6 +1,7 @@
-@testable import AerospaceInvaderCore
 import Foundation
 import Testing
+
+@testable import AerospaceInvaderCore
 
 @Suite("BindingFormatter")
 struct BindingFormatterTests {
@@ -67,10 +68,10 @@ struct BindingFormatterTests {
     @Test("group buckets bindings into categories in display order")
     func groupOrdersCategories() {
         let bindings = [
-            "h": "focus left",       // Movement
-            "s": "layout v_accordion", // Layout
-            "x": "enable toggle",    // Actions
-            "esc": "mode main"       // Exit
+            "h": "focus left",  // Movement
+            "s": "layout v_accordion",  // Layout
+            "x": "enable toggle",  // Actions
+            "esc": "mode main"  // Exit
         ]
         let groups = BindingFormatter.group(bindings)
         #expect(groups.map(\.category) == [.movement, .layout, .actions, .exit])

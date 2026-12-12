@@ -30,19 +30,19 @@ Supported keys are:
 - Punctuation `.`, `,`, `/`, `;`, `'`, `[`, `]`, `\`, `-`, `=`, and `` ` ``.
 - `space`, `return`, `tab`, `escape`, `delete`, `left`, `right`, `up`, and `down`.
 
-Key and modifier names are case-insensitive. Unknown keys are not registered. Unknown modifiers contribute no modifier flag.
+Key and modifier names are case-insensitive. The daemon skips any shortcut with an unknown key or modifier. If two actions use the same shortcut, the first takes precedence in this order: `back`, `forward`, `expand`, `toggle`. Startup lists successful registrations and reports conflicts on stderr.
 
 ## Workspace order
 
-`~/.config/aerospace-invader/order.json` is a JSON array of workspace names. The app preserves saved order for currently non-empty workspaces and appends newly encountered workspaces. Empty workspaces drop out of the saved list when it is reconciled.
+`~/.config/aerospace-invader/order.json` is a JSON array of workspace names. The app preserves saved order for currently non-empty workspaces and appends newly encountered workspaces. A successful refresh removes empty workspaces. A failed or malformed response leaves the saved order intact. The grid previews each move and saves the order once on drop.
 
-Forward and backward navigation wrap through this order across all monitors. The toggle action uses AeroSpace's `workspace-back-and-forth` command rather than the next or previous entry in the list.
+Before each step the daemon checks the current focus and order across all monitors. Paging wraps at either end. From an empty workspace, forward starts at the first occupied workspace and back starts at the last. The toggle action uses AeroSpace's `workspace-back-and-forth` command rather than the next or previous entry in the list.
 
 ## Which-key dismissal
 
 `whichkey` reads bindings from AeroSpace's configuration for the requested mode. Omitting the mode selects `service`. The mode must exist in your AeroSpace configuration.
 
-The popup checks the current AeroSpace mode and closes when it changes. Escape closes the popup when it receives that key event. Mouse clicks dismiss it when the event tap is available.
+The popup checks the current AeroSpace mode one query at a time. It closes when the mode changes, or exits with code 1 after three consecutive query failures. Scroll to see bindings that do not fit. Escape closes the popup when it receives that key event. Mouse clicks dismiss it when the event tap is available.
 
 If stderr reports `Failed to create event tap`, click-to-dismiss is unavailable. The diagnostic suggests checking macOS Accessibility permissions for the process that runs the command. Mode-exit dismissal does not depend on the mouse event tap.
 
@@ -56,7 +56,9 @@ The app looks for the AeroSpace CLI in this order:
 
 The `PATH` fallback must be an absolute path to an executable file. Both that file and its parent directory must not be writable by the group or by other users. The two fixed installation paths are checked for existence without that additional permission check.
 
-AeroSpace subprocess queries have a five-second timeout. Workspace switches run without waiting for completion. If the initial workspace query fails, the app attempts `aerospace enable on`; it does not launch `AeroSpace.app` itself.
+Each command has a five-second deadline, including output collection. The bar highlights the destination after a successful switch. Only daemon startup attempts `aerospace enable on` when the server reports that it is disabled. The daemon checks the server again before registering shortcuts. Start AeroSpace yourself if it is offline.
+
+With no occupied workspaces, `tabs` and `expand` exit with code 0 without opening a panel. If the query fails, they print an error and exit with code 1. The daemon stays available after a failed query.
 
 `hide` terminates only its own process. There is no cross-process command to stop an existing daemon or dismiss its overlay. Ctrl+C stops a foreground daemon. A LaunchAgent-managed daemon must be stopped through launchd.
 

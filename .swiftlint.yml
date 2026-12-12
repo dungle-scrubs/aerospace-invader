@@ -1,5 +1,6 @@
 excluded:
   - .build
+  - .scratch
 
 disabled_rules:
   - type_body_length

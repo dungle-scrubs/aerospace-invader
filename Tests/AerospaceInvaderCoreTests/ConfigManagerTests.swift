@@ -244,3 +244,29 @@ struct ConfigManagerTests {
         #expect(a != c)
     }
 }
+
+@Suite("Registration")
+struct RegistrationTests {
+    @Test("Invalid and duplicate shortcuts are skipped before calling Carbon")
+    func invalid() {
+        var config = Config.default
+        config.back = HotkeyConfig(key: "i", modifiers: ["alt"])
+        config.expand = HotkeyConfig(key: "z", modifiers: ["optoin", "shift"])
+        config.toggle = HotkeyConfig(key: "unknown")
+        var ids: [UInt32] = []
+        let registered = HotkeyManager.registerBindings(config) { _, _, id in
+            ids.append(id)
+            return 0
+        }
+        #expect(ids == [1])
+        #expect(registered == ["⌥I (back)"])
+    }
+
+    @Test("Only successfully registered shortcuts are reported")
+    func conflict() {
+        let some = HotkeyManager.registerBindings(.default) { _, _, id in id == 2 ? 0 : -9878 }
+        #expect(some == ["⌥I (forward)"])
+        let none = HotkeyManager.registerBindings(.default) { _, _, _ in -9878 }
+        #expect(none.isEmpty)
+    }
+}

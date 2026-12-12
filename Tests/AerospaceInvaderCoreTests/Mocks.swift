@@ -9,9 +9,14 @@ import Foundation
 final class MockAerospaceAPI: AerospaceCommandExecutor {
     var isInstalled: Bool = true
 
+    var startupChecks = 0
     var ensureEnabledResult: Result<Void, AerospaceError> = .success(())
     var workspacesWithFocus: (workspaces: [String], focused: String?) = ([], nil)
+    var rejectSwitch = false
+    var readError: AerospaceError?
+    var beforeRead: (() -> Void)?
     var currentMode: String? = "main"
+    var modeQuery: (() -> String?)?
     var bindings: [String: String]?
 
     /// Records every workspace switch request.
@@ -20,7 +25,21 @@ final class MockAerospaceAPI: AerospaceCommandExecutor {
     var backAndForthCallCount = 0
 
     func ensureEnabled() -> Result<Void, AerospaceError> {
-        ensureEnabledResult
+        startupChecks += 1
+        return ensureEnabledResult
+    }
+
+    func readWorkspaces() throws -> WorkspaceSnapshot {
+        let before = beforeRead
+        beforeRead = nil
+        before?()
+        if let readError { throw readError }
+        return WorkspaceSnapshot(workspaces: workspacesWithFocus.workspaces, focused: workspacesWithFocus.focused)
+    }
+
+    func select(_ workspace: String) throws {
+        if rejectSwitch { throw AerospaceError.commandFailed("rejected") }
+        switchToWorkspace(workspace)
     }
 
     func getWorkspacesWithFocus() -> (workspaces: [String], focused: String?) {
@@ -50,7 +69,8 @@ final class MockAerospaceAPI: AerospaceCommandExecutor {
     }
 
     func getCurrentMode() -> String? {
-        currentMode
+        if let modeQuery { return modeQuery() }
+        return currentMode
     }
 }
 

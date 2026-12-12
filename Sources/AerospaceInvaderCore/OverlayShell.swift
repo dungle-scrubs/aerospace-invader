@@ -62,16 +62,40 @@ public enum OverlayShell {
         }
     }
 
+    /// Scroll in document coordinates, where the grid also performs hit testing.
+    static func installContent(_ document: NSView, in panel: NSPanel, size: CGSize, focus: CGRect? = nil) {
+        let viewport = panel.frame.size
+        guard size.width > viewport.width || size.height > viewport.height else {
+            panel.contentView = document
+            return
+        }
+        let scroll = NSScrollView(frame: CGRect(origin: .zero, size: viewport))
+        scroll.drawsBackground = false
+        scroll.scrollerStyle = .overlay
+        scroll.hasVerticalScroller = size.height > viewport.height
+        scroll.hasHorizontalScroller = size.width > viewport.width
+        document.frame = CGRect(origin: .zero, size: size)
+        document.autoresizingMask = []
+        scroll.documentView = document
+        panel.contentView = scroll
+        document.scroll(CGPoint(x: 0, y: max(0, size.height - scroll.contentSize.height)))
+        if let focus { document.scrollToVisible(focus) }
+    }
+
     // MARK: - Animation
 
     /// Fade a window out and invoke completion on the main queue.
-    public static func fadeOut(_ window: NSWindow, duration: TimeInterval = 0.2, completion: @escaping () -> Void) {
+    public static func fadeOut(
+        _ window: NSWindow, duration: TimeInterval = 0.2, stillCurrent: @escaping () -> Bool = { true },
+        completion: @escaping () -> Void
+    ) {
         NSAnimationContext.runAnimationGroup(
             { ctx in
                 ctx.duration = duration
                 window.animator().alphaValue = 0
             },
             completionHandler: {
+                guard stillCurrent() else { return }
                 window.orderOut(nil)
                 window.alphaValue = 1
                 completion()
@@ -90,13 +114,10 @@ public enum OverlayShell {
 
     // MARK: - Click-outside
 
-    /// Install a global mouse-down monitor that fires when a click lands outside `window`.
-    /// Returns an opaque token to pass to `removeMonitor`. This is the `NSEvent`-based path
-    /// (less invasive than a `CGEvent` tap) and is now the single implementation for both
-    /// overlays — WhichKeyWindow's CGEvent tap for dismiss is still available for mode-poll
-    /// removal but click-outside uses this single path.
+    /// Watch for clicks outside the expanded workspace grid.
     public static func installClickOutsideMonitor(for window: NSWindow, handler: @escaping () -> Void) -> Any {
-        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak window] _ in
+            guard let window else { return }
             let loc = NSEvent.mouseLocation
             if !window.frame.contains(loc) { handler() }
         } as Any

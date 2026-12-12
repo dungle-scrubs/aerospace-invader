@@ -11,7 +11,6 @@ public enum WindowLayout {
     // MARK: - Compact
 
     /// Window frame for the compact pill bar, centered at the top of `visibleFrame`.
-    /// Delegates to `CompactLayout.windowFrame` so the 16+8 chrome stays in one place.
     public static func compactWindowFrame(display: WorkspaceDisplay, in visibleFrame: CGRect) -> CGRect {
         display.compactLayout.windowFrame(in: visibleFrame)
     }
@@ -27,20 +26,39 @@ public enum WindowLayout {
         display.compactLayout.pillWidths
     }
 
-    /// Frames for every pill inside a compact window anchored at the origin.
-    /// Matches `WorkspaceWindow.layoutCompact`'s `xPos = 8, yPos = 8` loop.
     public static func compactItemFrames(display: WorkspaceDisplay) -> [CGRect] {
-        let pillWidths = compactPillWidths(display: display)
-        let h = display.config.compactHeight
-        let spacing = display.config.compactSpacing
-        var frames: [CGRect] = []
-        var x: CGFloat = 8
-        let y: CGFloat = 8
-        for w in pillWidths {
-            frames.append(CGRect(x: x, y: y, width: w, height: h))
-            x += w + spacing
+        display.compactLayout.itemFrames()
+    }
+
+    /// Keep the active pill and its nearest neighbors visible without splitting a pill.
+    static func compactFrames(display: WorkspaceDisplay, width: CGFloat) -> [Int: CGRect] {
+        let layout = display.compactLayout
+        let frames = layout.itemFrames()
+        guard !frames.isEmpty else { return [:] }
+        let active = display.focused.flatMap { display.workspaces.firstIndex(of: $0) } ?? 0
+        let space = max(0, width - 2 * layout.outerPadding)
+        var first = active
+        var last = active
+        while first > 0 || last < frames.count - 1 {
+            let left = first > 0 && frames[last].maxX - frames[first - 1].minX <= space
+            let right = last + 1 < frames.count && frames[last + 1].maxX - frames[first].minX <= space
+            if left && (!right || active - first <= last - active) {
+                first -= 1
+            } else if right {
+                last += 1
+            } else {
+                break
+            }
         }
-        return frames
+        let span = min(space, frames[last].maxX - frames[first].minX)
+        let offset = (width - span) / 2 - frames[first].minX
+        var visible: [Int: CGRect] = [:]
+        for index in first...last {
+            var frame = frames[index].offsetBy(dx: offset, dy: 0)
+            frame.size.width = min(frame.width, space)
+            visible[index] = frame
+        }
+        return visible
     }
 
     // MARK: - Expanded
@@ -49,7 +67,8 @@ public enum WindowLayout {
     /// Mirrors `WorkspaceWindow.layoutExpanded`'s `midX - width/2` centering.
     public static func expandedWindowFrame(display: WorkspaceDisplay, in visibleFrame: CGRect) -> CGRect? {
         guard !display.state.workspaces.isEmpty else { return nil }
-        let content = display.expandedGrid.contentSize
+        let size = display.expandedGrid.contentSize
+        let content = CGSize(width: min(size.width, visibleFrame.width), height: min(size.height, visibleFrame.height))
         let x = visibleFrame.midX - content.width / 2
         let y = visibleFrame.midY - content.height / 2
         return CGRect(x: x, y: y, width: content.width, height: content.height)

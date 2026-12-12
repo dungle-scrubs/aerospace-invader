@@ -36,7 +36,8 @@ public final class HotkeyManager {
     /// Shared singleton for production use.
     public static let shared = HotkeyManager()
 
-    private var hotkeyRefs: [EventHotKeyRef?] = []
+    private var hotkeyRefs: [EventHotKeyRef] = []
+    private var handlerRef: EventHandlerRef?
 
     /// Retained dispatch sources for SIGTERM/SIGINT cleanup handlers.
     private var signalSources: [DispatchSourceSignal] = []
@@ -64,8 +65,9 @@ public final class HotkeyManager {
     }
 
     /// Registers all hotkeys from the current configuration and installs the event handler.
-    public func register() {
-        let config = configProvider.config
+    @discardableResult
+    public func register() -> Bool {
+        if handlerRef != nil { return !hotkeyRefs.isEmpty }
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
 
@@ -96,19 +98,57 @@ public final class HotkeyManager {
         }
 
         let selfPointer = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), handler, 1, &eventType, selfPointer, nil)
-
-        for action in HotkeyAction.allCases {
-            registerHotkey(action.binding(in: config), id: action.rawValue)
+        let status = InstallEventHandler(GetApplicationEventTarget(), handler, 1, &eventType, selfPointer, &handlerRef)
+        guard status == noErr else {
+            fputs("Cannot install hotkey handler (Carbon \(status))\n", stderr)
+            return false
         }
 
-        let summary = HotkeyAction.allCases
-            .map { "\(ConfigManager.hotkeyDescription($0.binding(in: config))) (\($0.label))" }
-            .joined(separator: ", ")
-        fputs("Hotkeys registered: \(summary)\n", stderr)
-
-        // Install signal handlers for cleanup on SIGTERM/SIGINT
+        let summary = Self.registerBindings(configProvider.config) { key, mask, id in
+            let hotkeyID = EventHotKeyID(signature: OSType(0x4B56_5354), id: id)
+            var ref: EventHotKeyRef?
+            let result = RegisterEventHotKey(key, mask, hotkeyID, GetApplicationEventTarget(), 0, &ref)
+            guard result == noErr, let ref else { return result == noErr ? OSStatus(paramErr) : result }
+            self.hotkeyRefs.append(ref)
+            return noErr
+        }
+        guard !summary.isEmpty else {
+            unregister()
+            return false
+        }
+        fputs("Hotkeys registered: \(summary.joined(separator: ", "))\n", stderr)
         installSignalHandlers()
+        return true
+    }
+
+    static func registerBindings(_ config: Config, register: (UInt32, UInt32, UInt32) -> OSStatus) -> [String] {
+        var claimed: [UInt64: String] = [:]
+        var success: [String] = []
+        for action in HotkeyAction.allCases {
+            let binding = action.binding(in: config)
+            guard let key = KeyLexicon.keyCode(for: binding.key) else {
+                fputs("Skipping \(action.label): unknown key '\(binding.key)'\n", stderr)
+                continue
+            }
+            if let unknown = binding.modifiers.first(where: { Modifier(name: $0) == nil }) {
+                fputs("Skipping \(action.label): unknown modifier '\(unknown)'\n", stderr)
+                continue
+            }
+            let mask = KeyLexicon.modifierMask(for: binding.modifiers)
+            let combination = UInt64(mask) << 32 | UInt64(key)
+            if let other = claimed[combination] {
+                fputs("Skipping \(action.label): same shortcut as \(other)\n", stderr)
+                continue
+            }
+            claimed[combination] = action.label
+            let result = register(key, mask, action.rawValue)
+            guard result == noErr else {
+                fputs("Cannot register \(action.label) (Carbon \(result)). Check for a shortcut conflict.\n", stderr)
+                continue
+            }
+            success.append("\(KeyLexicon.hotkeyDescription(binding)) (\(action.label))")
+        }
+        return success
     }
 
     /// Invokes the callback bound to a hotkey action (read live, so reassignment takes effect).
@@ -121,30 +161,13 @@ public final class HotkeyManager {
         }
     }
 
-    /// Registers a single hotkey with the Carbon event system.
-    /// - Parameters:
-    ///   - config: The hotkey configuration (key + modifiers).
-    ///   - id: Numeric identifier for the hotkey (1-4).
-    private func registerHotkey(_ config: HotkeyConfig, id: UInt32) {
-        guard let keyCode = ConfigManager.keyCode(for: config.key) else {
-            fputs("Warning: Unknown key '\(config.key)' in config — hotkey \(id) not registered\n", stderr)
-            return
-        }
-        let modifiers = ConfigManager.modifierMask(for: config.modifiers)
-        let hotkeyID = EventHotKeyID(signature: OSType(0x4B56_5354), id: id)
-        var hotkeyRef: EventHotKeyRef?
-        RegisterEventHotKey(keyCode, modifiers, hotkeyID, GetApplicationEventTarget(), 0, &hotkeyRef)
-        hotkeyRefs.append(hotkeyRef)
-    }
-
-    /// Unregisters all hotkeys.
     public func unregister() {
-        for ref in hotkeyRefs {
-            if let r = ref {
-                UnregisterEventHotKey(r)
-            }
-        }
+        for ref in hotkeyRefs { UnregisterEventHotKey(ref) }
         hotkeyRefs.removeAll()
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+        handlerRef = nil
+        for source in signalSources { source.cancel() }
+        signalSources.removeAll()
     }
 
     /// Installs SIGTERM and SIGINT handlers to clean up hotkeys on forced termination.
