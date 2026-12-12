@@ -21,6 +21,18 @@ jobs:
       - name: Build
         run: swift build -c release
 
+      - name: Check the release version and command help
+        run: |
+          binary="$(swift build -c release --show-bin-path)/aerospace-invader"
+          scripts/package-release.sh "$binary"
+          help=$("$binary" --help)
+          grep -Fq 'whichkey [mode]' <<< "$help"
+          grep -Fq 'Exit this invocation only' <<< "$help"
+          status=0
+          usage=$("$binary" unknown 2>&1) || status=$?
+          test "$status" -eq 1
+          grep -Fq 'whichkey [mode]' <<< "$usage"
+
       - name: Run tests
         run: swift test
 

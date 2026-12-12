@@ -49,9 +49,9 @@ public final class WorkspaceWindow: NSPanel {
     private let drag: DragCoordinator
     private var draggingView: WorkspaceItemView?
 
-    // Layout is centralized in WorkspaceDisplay.LayoutConfig + WindowLayout.
-    private var compactHeight: CGFloat { display.config.compactHeight }
-    private var compactSpacing: CGFloat { display.config.compactSpacing }
+    private var presentation = 0
+    private(set) var isFading = false
+    private var originalOrder: [String]?
 
     /// Creates a window backed by the given display. When no display is provided a
     /// default one is created so existing call sites remain unbroken.
@@ -94,102 +94,74 @@ public final class WorkspaceWindow: NSPanel {
 
     // MARK: - Show / Hide
 
-    /// Shows the window in compact pill-bar mode.
-    /// - Parameters:
-    ///   - workspaces: Ordered workspace names.
-    ///   - current: The currently focused workspace name.
-    ///   - autoHide: Whether the window auto-hides after 1.5 seconds.
     public func show(workspaces: [String], current: String?, autoHide: Bool = true) {
-        display.update(workspaces: workspaces, focused: current)
-        display.collapse()
-
-        rebuildViews()
-        layoutCompact(animated: false)
-        orderFrontRegardless()
-
-        self.autoHide.cancel()
-        if autoHide {
+        present(workspaces, current: current, expanded: false)
+        if autoHide && !workspaces.isEmpty {
             self.autoHide.schedule { [weak self] in self?.fadeOut() }
         }
     }
 
-    /// Shows the window directly in expanded grid mode.
-    /// - Parameters:
-    ///   - workspaces: Ordered workspace names.
-    ///   - current: The currently focused workspace name.
     public func showExpanded(workspaces: [String], current: String?) {
-        display.update(workspaces: workspaces, focused: current)
-        display.expand()
-
-        ignoresMouseEvents = false
-        level = .popUpMenu
-
-        rebuildViews()
-
-        for item in itemViews {
-            item.isExpanded = true
-            item.updateAppearance()
-        }
-
-        layoutExpanded(animated: false)
-
-        alphaValue = 0
-        makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.2
-            self.animator().alphaValue = 1
-        }
-
-        installClickOutsideMonitor()
+        present(workspaces, current: current, expanded: true)
     }
 
-    /// Transitions from compact to expanded mode (animated).
-    public func expand() {
-        autoHide.cancel()
-        display.expand()
+    public func expand() { showExpanded(workspaces: workspaces, current: currentWorkspace) }
 
-        ignoresMouseEvents = false
-        level = .popUpMenu
-
-        for item in itemViews {
-            item.isExpanded = true
-            item.updateAppearance()
-        }
-
-        layoutExpanded(animated: true)
-        makeKey()
-        installClickOutsideMonitor()
-    }
-
-    /// Transitions from expanded back to compact mode (animated).
     public func collapse() {
-        removeClickOutsideMonitor()
-        display.collapse()
-
-        ignoresMouseEvents = true
-        level = .floating
-
-        for item in itemViews {
-            item.isExpanded = false
-            item.updateAppearance()
-        }
-
-        layoutCompact(animated: true)
+        show(workspaces: workspaces, current: currentWorkspace)
         onCollapse?()
     }
 
-    /// Fades the window out and resets to compact state. Delegates animation to
-    /// `OverlayShell` so both overlays share one fade path.
+    private func prepareForPresentation(expanded: Bool) {
+        presentation += 1
+        isFading = false
+        autoHide.cancel()
+        removeClickOutsideMonitor()
+        cancelDrag()
+        alphaValue = 1
+        mode = expanded ? .expanded : .compact
+        ignoresMouseEvents = !expanded
+        level = expanded ? .popUpMenu : .floating
+    }
+
+    private func present(_ names: [String], current: String?, expanded: Bool) {
+        guard !names.isEmpty, let visible = NSScreen.main?.visibleFrame else {
+            fadeOut()
+            return
+        }
+        layout(names, current: current, expanded: expanded, visible: visible)
+        if expanded {
+            makeKeyAndOrderFront(nil)
+            installClickOutsideMonitor()
+        } else {
+            orderFrontRegardless()
+        }
+    }
+
+    func layout(_ names: [String], current: String?, expanded: Bool, visible: CGRect) {
+        prepareForPresentation(expanded: expanded)
+        display.update(workspaces: names, focused: current)
+        rebuildViews()
+        if expanded { layoutExpanded(in: visible) } else { layoutCompact(in: visible) }
+    }
+
     public func fadeOut() {
+        guard !isFading else { return }
+        isFading = true
+        let ticket = presentation
+        autoHide.cancel()
+        cancelDrag()
         removeClickOutsideMonitor()
         ignoresMouseEvents = true
         level = .floating
-        OverlayShell.fadeOut(self, duration: 0.2) { [weak self] in
-            guard let self = self else { return }
-            self.display.collapse()
-            for item in self.itemViews { item.isExpanded = false }
-            self.onDismiss?()
-        }
+        OverlayShell.fadeOut(
+            self, stillCurrent: { [weak self] in self?.presentation == ticket },
+            completion: { [weak self] in
+                guard let self else { return }
+                self.isFading = false
+                self.display.collapse()
+                self.onDismiss?()
+            })
     }
 
     // MARK: - Click Outside Monitor
@@ -224,8 +196,6 @@ public final class WorkspaceWindow: NSPanel {
         backgroundView.layer?.borderColor = Style.Overlay.border.cgColor
         backgroundView.layer?.borderWidth = Style.Overlay.borderWidth
 
-        contentView = backgroundView
-
         // Create close button (hidden initially, shown in expanded mode)
         let btn = NSButton(frame: NSRect(x: 8, y: 0, width: 16, height: 16))
         btn.bezelStyle = .circular
@@ -245,11 +215,13 @@ public final class WorkspaceWindow: NSPanel {
             let item = WorkspaceItemView(workspace: ws, index: i)
             item.isActive = (ws == currentWorkspace)
             item.isExpanded = (mode == .expanded)
+            item.updateAppearance()
 
             item.onClick = { [weak self] ws in
                 self?.onSelectWorkspace?(ws)
             }
             item.onDragStart = { [weak self, weak item] in
+                self?.originalOrder = self?.workspaces
                 self?.draggingView = item
                 if let idx = item?.index { self?.drag.begin(at: idx) }
             }
@@ -271,67 +243,37 @@ public final class WorkspaceWindow: NSPanel {
 
     // MARK: - Layout — delegated to WindowLayout (pure geometry)
 
-    private func layoutCompact(animated: Bool) {
-        guard let screen = NSScreen.main else {
-            fputs("WorkspaceWindow: no main screen available for layout\n", stderr)
-            return
-        }
-        let visibleFrame = screen.visibleFrame
-        closeButton?.isHidden = true
-
-        let windowFrame = WindowLayout.compactWindowFrame(display: display, in: visibleFrame)
-        let contentSize = WindowLayout.compactContentSize(display: display)
-        let pillFrames = WindowLayout.compactItemFrames(display: display)
-
-        let duration = animated ? 0.25 : 0.0
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = duration
-            ctx.allowsImplicitAnimation = true
-            self.animator().setFrame(windowFrame, display: true)
-            self.backgroundView.animator().frame = NSRect(
-                x: 0, y: 0, width: contentSize.width, height: contentSize.height)
-            for (i, item) in itemViews.enumerated() where i < pillFrames.count {
-                item.animator().frame = pillFrames[i]
-            }
+    private func layoutCompact(in visible: CGRect) {
+        let frame = WindowLayout.compactWindowFrame(display: display, in: visible)
+        setFrame(frame, display: false)
+        contentView = backgroundView
+        let frames = WindowLayout.compactFrames(display: display, width: frame.width)
+        for item in itemViews {
+            item.isHidden = frames[item.index] == nil
+            if let rect = frames[item.index] { item.frame = rect }
         }
     }
 
-    private var expandedGrid: GridLayout { display.expandedGrid }
-
-    private func layoutExpanded(animated: Bool) {
-        guard let screen = NSScreen.main, !workspaces.isEmpty else {
-            fputs("WorkspaceWindow: cannot layout expanded — no screen or empty workspaces\n", stderr)
-            return
+    private func layoutExpanded(in visible: CGRect) {
+        guard let frame = WindowLayout.expandedWindowFrame(display: display, in: visible) else { return }
+        setFrame(frame, display: false)
+        let size = WindowLayout.expandedContentSize(display: display)
+        backgroundView.frame = CGRect(origin: .zero, size: size)
+        closeButton?.frame = CGRect(x: 12, y: size.height - 26, width: 14, height: 14)
+        closeButton?.isHidden = false
+        for item in itemViews {
+            item.frame = WindowLayout.expandedFrame(for: item.index, display: display, windowHeight: size.height)
         }
-        let visibleFrame = screen.visibleFrame
-        guard let windowFrame = WindowLayout.expandedWindowFrame(display: display, in: visibleFrame) else { return }
-        let contentSize = WindowLayout.expandedContentSize(display: display)
-
-        let duration = animated ? 0.25 : 0.0
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = duration
-            ctx.allowsImplicitAnimation = true
-            self.animator().setFrame(windowFrame, display: true)
-            self.backgroundView.animator().frame = NSRect(
-                x: 0, y: 0, width: contentSize.width, height: contentSize.height)
-            let closeButtonMargin: CGFloat = 12
-            self.closeButton?.frame = NSRect(
-                x: closeButtonMargin, y: contentSize.height - closeButtonMargin - 14, width: 14, height: 14
-            )
-            self.closeButton?.isHidden = false
-            for item in itemViews {
-                item.animator().frame = WindowLayout.expandedFrame(
-                    for: item.index, display: display, windowHeight: contentSize.height)
-            }
-        }
+        let focus = itemViews.first(where: { $0.isActive })?.frame
+        OverlayShell.installContent(backgroundView, in: self, size: size, focus: focus)
     }
 
-    private func expandedFrameForIndex(_ index: Int, windowHeight: CGFloat) -> NSRect {
-        WindowLayout.expandedFrame(for: index, display: display, windowHeight: windowHeight)
-    }
-
-    private func indexForPoint(_ point: NSPoint) -> Int {
-        WindowLayout.expandedIndex(for: point, display: display, windowHeight: backgroundView.bounds.height)
+    private func cancelDrag() {
+        draggingView?.cancelGesture()
+        draggingView = nil
+        _ = drag.end()
+        if let originalOrder { workspaces = originalOrder }
+        originalOrder = nil
     }
 
     // MARK: - Drag Reorder — delegated to DragCoordinator for state machine
@@ -339,17 +281,11 @@ public final class WorkspaceWindow: NSPanel {
     private func handleDragMove(to point: NSPoint) {
         guard mode == .expanded, let dragging = draggingView, drag.isDragging else { return }
 
-        guard let (newOrder, _) = drag.move(to: point, windowHeight: backgroundView.bounds.height) else { return }
+        guard let (_, target) = drag.move(to: point, windowHeight: backgroundView.bounds.height) else { return }
 
-        // O(n) reindex handled via coordinator's newOrder
-        var viewsByWorkspace: [String: [WorkspaceItemView]] = [:]
-        for view in itemViews { viewsByWorkspace[view.workspace, default: []].append(view) }
-        for (i, ws) in newOrder.enumerated() {
-            guard var queue = viewsByWorkspace[ws], !queue.isEmpty else { continue }
-            let view = queue.removeFirst()
-            viewsByWorkspace[ws] = queue
-            view.index = i
-        }
+        itemViews.remove(at: dragging.index)
+        itemViews.insert(dragging, at: target)
+        for (index, view) in itemViews.enumerated() { view.index = index }
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
@@ -359,13 +295,13 @@ public final class WorkspaceWindow: NSPanel {
                 )
             }
         }
-
-        onOrderChanged?(workspaces)
     }
 
     private func handleDragEnd() {
         guard let dragging = draggingView else { return }
         let finalIndex = drag.end() ?? dragging.index
+        if let originalOrder, originalOrder != workspaces { onOrderChanged?(workspaces) }
+        originalOrder = nil
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
             dragging.animator().frame = WindowLayout.expandedFrame(

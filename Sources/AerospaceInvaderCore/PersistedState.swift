@@ -1,13 +1,6 @@
 import Foundation
 
-/// Deep module that owns all on-disk persistence — one queue, one directory, one
-/// failure model, atomic writes. Previously ConfigManager and OrderManager each owned
-/// their own serial queue, duplicated `ensureDirectory` + `isFileNotFound` handling,
-/// and raced `reconcile`'s sync load against an async save. Now they share a single
-/// seam, and adding a persisted preference is one property instead of a new manager.
-///
-/// The module is deliberately small in interface (load/save/reconcile) and large in
-/// implementation (directory creation, atomic write, error swallowing for first-run).
+/// Serializes reads and atomic writes for configuration and workspace order.
 public final class PersistedState {
     /// Shared singleton for production use. Tests inject a temp directory via the
     /// `directory` initializer.
@@ -22,8 +15,10 @@ public final class PersistedState {
 
     /// Production initializer — mirrors the former ConfigStore/ConfigManager/OrderManager
     /// directory (`~/.config/aerospace-invader`) and labels the queue for the combined module.
+    static var defaultDirectory: String { NSHomeDirectory() + "/.config/aerospace-invader" }
+
     private init() {
-        self.directory = NSHomeDirectory() + "/.config/aerospace-invader"
+        self.directory = Self.defaultDirectory
         self.configFile = directory + "/config.json"
         self.orderFile = directory + "/order.json"
         self.queue = DispatchQueue(label: "com.aerospace-invader.persisted")
@@ -95,46 +90,40 @@ public final class PersistedState {
 
     // MARK: - Order
 
-    /// Load the persisted workspace order (thread-safe, sync).
     public func loadOrder() -> [String] {
-        queue.sync {
-            do {
-                let data = try Data(contentsOf: URL(fileURLWithPath: orderFile))
-                return try JSONDecoder().decode([String].self, from: data)
-            } catch {
-                if !Self.isFileNotFound(error) {
-                    fputs("PersistedState: failed to load order — \(error.localizedDescription)\n", stderr)
-                }
-                return []
-            }
+        queue.sync { readOrder() ?? [] }
+    }
+
+    private func readOrder() -> [String]? {
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: orderFile))
+            return try JSONDecoder().decode([String].self, from: data)
+        } catch {
+            if Self.isFileNotFound(error) { return [] }
+            fputs("Cannot read workspace order: \(error)\n", stderr)
+            return nil
         }
     }
 
-    /// Save a workspace order atomically with a barrier, so a subsequent load on the same
-    /// queue is guaranteed to observe the write (fixes the former async-without-barrier race
-    /// where `reconcile` could return before the write landed).
     public func saveOrder(_ order: [String]) {
-        queue.async(flags: .barrier) {
-            do {
-                let data = try JSONEncoder().encode(order)
-                try data.write(to: URL(fileURLWithPath: self.orderFile), options: .atomic)
-            } catch {
-                fputs("PersistedState: failed to save order — \(error.localizedDescription)\n", stderr)
-            }
+        queue.sync { writeOrder(order) }
+    }
+
+    private func writeOrder(_ order: [String]) {
+        do {
+            try JSONEncoder().encode(order).write(to: URL(fileURLWithPath: orderFile), options: .atomic)
+        } catch {
+            fputs("Cannot save workspace order: \(error)\n", stderr)
         }
     }
 
-    /// Reconcile saved order with current workspaces, persist the result, and return it.
-    /// Uses the same queue barrier as `saveOrder`, so callers that immediately re-load
-    /// observe the persisted result (the former load used `sync` on a different queue instance
-    /// and could miss the async write).
     public func reconcile(with current: [String]) -> [String] {
-        // loadOrder already syncs; compute merge outside queue to avoid re-entrance deadlock,
-        // but hold barrier for the write so the returned value is durable for the next call.
-        let saved = loadOrder()
-        let merged = Self.merge(saved: saved, current: current)
-        saveOrder(merged)
-        return merged
+        queue.sync {
+            guard let saved = readOrder() else { return current }
+            let merged = Self.merge(saved: saved, current: current)
+            if merged != saved { writeOrder(merged) }
+            return merged
+        }
     }
 
     /// Pure merge — testable without file I/O. Keeps saved ordering, deduplicates, appends new.

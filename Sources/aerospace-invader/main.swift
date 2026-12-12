@@ -24,8 +24,8 @@ func printHelp() {
             daemon              Run as background daemon with hotkeys (default)
             tabs                Show compact workspace bar (auto-hides)
             expand              Show expanded grid view
-            whichkey <mode>     Show keybindings for an AeroSpace mode
-            hide                Hide any visible windows and exit
+            whichkey [mode]     Show mode bindings (default: service)
+            hide                Exit this invocation only. Other overlays stay open.
 
         OPTIONS:
             -h, --help          Show this help message
@@ -56,18 +56,20 @@ if CommandLine.arguments.count > 1 {
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-
+var selectedMode = AppMode.daemon
 // Parse mode args
 if CommandLine.arguments.count > 1 {
     guard let mode = AppMode(rawValue: CommandLine.arguments[1]) else {
         fputs("Unknown mode: \(CommandLine.arguments[1])\n", stderr)
-        fputs("Usage: aerospace-invader [daemon|tabs|expand|whichkey <mode>|hide]\n", stderr)
+        fputs("Usage: aerospace-invader [daemon|tabs|expand|whichkey [mode]|hide]\n", stderr)
         exit(1)
     }
-    delegate.mode = mode
+    selectedMode = mode
 }
+if selectedMode == .hide { exit(0) }
+let app = NSApplication.shared
+let delegate = AppDelegate()
+delegate.mode = selectedMode
 if CommandLine.arguments.count > 2 {
     delegate.modeArg = CommandLine.arguments[2]
 }

@@ -72,7 +72,7 @@ struct WorkspaceNavigatorTests {
     }
 
     @Test("back with empty cache does not crash")
-    func backEmptyCache() {
+    @MainActor func backEmptyCache() {
         let (navigator, api, _) = makeNavigator(workspaces: [], focused: nil, savedOrder: [])
         navigator.resetForTesting()
 
@@ -151,9 +151,11 @@ struct WorkspaceNavigatorTests {
     // MARK: - Toggle
 
     @Test("toggle calls workspaceBackAndForth")
-    func toggleCallsBackAndForth() {
+    func toggleCallsBackAndForth() async {
         let (navigator, api, _) = makeNavigator()
-        navigator.toggle { _, _ in }
+        await withCheckedContinuation { done in
+            navigator.toggle { _, _ in done.resume() }
+        }
         #expect(api.backAndForthCallCount == 1)
     }
 
@@ -248,22 +250,71 @@ struct WorkspaceNavigatorTests {
         #expect(previous == "A")
     }
 
-    @Test("refreshCache ignores a stale read of the workspace just navigated away from")
-    func refreshIgnoresStaleSwitchRead() {
-        let api = MockAerospaceAPI()
-        // The switch to C hasn't landed, so AeroSpace still reports focus on B (where we came from).
-        api.workspacesWithFocus = (["A", "B", "C"], "B")
-        let order = MockOrderProvider()
-        order.savedOrder = ["A", "B", "C"]
-        let navigator = WorkspaceNavigator(api: api, orderProvider: order)
-        // Optimistic post-navigation state: focus on C, having just left B.
-        navigator.setStateForTesting(order: ["A", "B", "C"], focused: "C", previous: "B")
-
+    @Test("A completed switch does not hide an external return to the previous workspace")
+    func externalReturn() {
+        let (navigator, api, _) = makeNavigator()
+        #expect(navigator.forward().current == "C")
         navigator.refreshCache()
+        #expect(navigator.getStateForTesting().focused == "C")
+        #expect(navigator.getStateForTesting().previous == "B")
+        api.workspacesWithFocus.focused = "B"
+        navigator.refreshCache()
+        #expect(navigator.getStateForTesting().focused == "B")
+        #expect(navigator.forward().current == "C")
+    }
 
-        let (_, focused, previous) = navigator.getStateForTesting()
-        #expect(focused == "C")  // optimistic focus preserved, not reverted to the stale B
-        #expect(previous == "B")
+    @Test("An empty active workspace clears remembered focus")
+    func emptyFocus() {
+        let (navigator, api, _) = makeNavigator()
+        api.workspacesWithFocus.focused = nil
+        #expect(navigator.forward().current == "A")
+        api.workspacesWithFocus.focused = nil
+        #expect(navigator.back().current == "C")
+    }
+
+    @Test("A separate process can reorder or empty workspaces before the next key")
+    func externalReorder() {
+        let (navigator, api, order) = makeNavigator(focused: "A")
+        order.saveOrder(["A", "C", "B"])
+        #expect(navigator.forward().current == "C")
+        api.workspacesWithFocus = (["A", "B"], "A")
+        #expect(navigator.back().current == "B")
+        #expect(order.savedOrder == ["A", "B"])
+    }
+
+    @Test("A rejected switch never publishes the target")
+    func rejected() async {
+        let (navigator, api, _) = makeNavigator()
+        api.rejectSwitch = true
+        await withCheckedContinuation { done in
+            navigator.perform(.page(.forward)) { result in
+                if case .success = result { Issue.record("Rejected command reported success") }
+                done.resume()
+            }
+        }
+        #expect(navigator.getStateForTesting().focused == "B")
+    }
+
+    @Test("A suspended query finishes before later navigation and reorder")
+    func serialActions() async {
+        let (navigator, api, order) = makeNavigator(focused: "A")
+        let resume = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { started in
+            api.beforeRead = {
+                started.resume()
+                #expect(resume.wait(timeout: .now() + 3) == .success)
+            }
+            navigator.perform(.refresh) { _ in }
+        }
+        navigator.saveOrder(["A", "C", "B"])
+        navigator.forward { _, _ in }
+        navigator.back { _, _ in }
+        resume.signal()
+        await withCheckedContinuation { done in
+            navigator.afterPendingActions { done.resume() }
+        }
+        #expect(order.savedOrder == ["A", "C", "B"])
+        #expect(api.switchedWorkspaces == ["C", "A"])
     }
 
     // MARK: - Thread safety

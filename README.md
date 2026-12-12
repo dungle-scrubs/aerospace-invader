@@ -21,7 +21,7 @@ HOTKEYS (daemon mode, defaults):
 
 Requires macOS 13.0 or later on Apple Silicon or Intel, with [AeroSpace installed and running](https://nikitabobko.github.io/AeroSpace/guide#installation) and its `aerospace` CLI available.
 
-Download v0.2.1, the current published release, for your Mac:
+Download the published v0.2.1 build for your Mac. The usage notes below describe the current source build.
 
 ```bash
 version=0.2.1
@@ -30,7 +30,7 @@ curl -fL -o "$archive" "https://github.com/dungle-scrubs/aerospace-invader/relea
 shasum -a 256 "$archive"
 ```
 
-Compare the hash with the matching architecture's SHA256 in the [release notes](https://github.com/dungle-scrubs/aerospace-invader/releases/latest) before extracting:
+Compare the hash with the matching architecture's SHA256 in the [v0.2.1 release notes](https://github.com/dungle-scrubs/aerospace-invader/releases/tag/v0.2.1) before extracting.
 
 ```bash
 tar -xzf "$archive"
@@ -58,7 +58,7 @@ Press ⌥O to go back and ⌥I to go forward through non-empty workspaces in the
 aerospace-invader tabs
 ```
 
-The compact bar lists occupied workspaces and highlights the current one when it is in the list. It then hides and exits.
+The compact bar lists occupied workspaces and highlights the current one when it is in the list. If the list is too wide, the bar shows nearby workspaces. With no occupied workspaces, the command prints a message and exits.
 
 ### Put workspaces in your preferred order
 
@@ -66,7 +66,7 @@ The compact bar lists occupied workspaces and highlights the current one when it
 aerospace-invader expand
 ```
 
-Drag workspace tiles to change the saved order, or click a tile to switch to that workspace. With the daemon running, ⌥. opens the grid without a separate command.
+Drag a tile to reorder workspaces. The app saves your order when you drop the tile. Click a tile to switch workspaces. Scroll to reach additional rows. With the daemon running, ⌥. opens the grid without a separate command.
 
 ### Look up shortcuts when you enter a mode
 
@@ -128,9 +128,9 @@ Restart the daemon after changing hotkeys. The configuration directory is fixed.
 
 ### Security and errors
 
-The app runs the local `aerospace` CLI and reads its workspace and binding data. It tries `aerospace enable on` if AeroSpace does not respond. The which-key popup uses a mouse event tap for dismissal, not a global keyboard event tap. macOS permissions can affect click-to-dismiss.
+The app runs the local `aerospace` CLI and reads its workspace and binding data. Only daemon startup can run `aerospace enable on`, and only when AeroSpace reports that its server is disabled. The which-key popup uses a mouse event tap for dismissal, not a global keyboard event tap. macOS permissions can affect click-to-dismiss.
 
-`--help` and `--version` exit with code 0. Unknown commands exit with code 1. AeroSpace startup errors appear in a dialog and on stderr, so exit status alone is not a health check.
+`--help` and `--version` exit with code 0. Unknown commands, failed one-shot queries, and daemon startup errors print a diagnostic to stderr and exit with code 1. The daemon reports which shortcuts it registered. It exits if none work.
 
 [Full reference](docs/reference.md) covers supported keys, binary discovery, permissions, and starting at login. Report vulnerabilities through the [security policy](SECURITY.md).
 

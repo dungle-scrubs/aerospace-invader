@@ -6,8 +6,8 @@ import Cocoa
 public final class WhichKeyWindow: NSPanel {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var modeCheckTimer: Timer?
-    private var targetMode: String?
+    private var monitor: ModeMonitor?
+    private var dismissing = false
 
     /// Reference to the aerospace API for mode polling.
     private let api: AerospaceCommandExecutor
@@ -28,48 +28,32 @@ public final class WhichKeyWindow: NSPanel {
     }
 
     deinit {
-        modeCheckTimer?.invalidate()
+        monitor?.stop()
         cleanupEventTap()
     }
 
-    /// Displays the which-key window for the given AeroSpace mode.
-    /// - Parameter mode: The mode name (e.g. "service", "resize").
-    /// - Returns: True if the window was shown; false if bindings couldn't be fetched, in which
-    ///   case no window is created and the caller must decide how to terminate.
     @discardableResult
     public func show(mode: String) -> Bool {
-        guard let bindings = api.getBindings(mode: mode) else {
-            fputs("Failed to get bindings for mode: \(mode)\n", stderr)
-            return false
-        }
-
-        targetMode = mode
-        let grouped = BindingFormatter.group(bindings)
-        rebuildUI(groups: grouped)
-        makeKeyAndOrderFront(nil)
-
-        setupEventTap()
-
-        // Delay mode-check to let AeroSpace settle after entering the mode
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.startModeCheckTimer()
-        }
-        return true
+        guard let bindings = api.getBindings(mode: mode), !bindings.isEmpty else { return false }
+        return show(mode: mode, bindings: bindings)
     }
 
-    // MARK: - Mode Polling
-
-    private func startModeCheckTimer() {
-        modeCheckTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            guard let self = self, let target = self.targetMode else { return }
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self = self else { return }
-                guard let current = self.api.getCurrentMode(), current != target else { return }
-                DispatchQueue.main.async {
-                    self.fadeOut()
-                }
-            }
+    func show(mode: String, bindings: [String: String]) -> Bool {
+        monitor?.stop()
+        dismissing = false
+        guard let screen = NSScreen.main else {
+            fputs("No screen available for which-key.\n", stderr)
+            return false
         }
+        rebuildUI(groups: BindingFormatter.group(bindings), visible: screen.visibleFrame)
+        makeKeyAndOrderFront(nil)
+        setupEventTap()
+        monitor = ModeMonitor(api: api, target: mode) { [weak self] failed in
+            if failed { fputs("Cannot read the current AeroSpace mode. Closing which-key.\n", stderr) }
+            self?.fadeOut(status: failed ? EXIT_FAILURE : 0)
+        }
+        monitor?.start()
+        return true
     }
 
     // MARK: - Event Tap
@@ -131,18 +115,23 @@ public final class WhichKeyWindow: NSPanel {
 
     /// Fades the window out, cleans up resources, and terminates the app. Delegates
     /// animation to `OverlayShell` so both overlays share one fade path.
-    public func fadeOut() {
-        modeCheckTimer?.invalidate()
-        modeCheckTimer = nil
+    public func fadeOut() { fadeOut(status: 0) }
+
+    private func fadeOut(status: Int32) {
+        guard !dismissing else { return }
+        dismissing = true
+        monitor?.stop()
+        monitor = nil
         cleanupEventTap()
         OverlayShell.fadeOut(self, duration: 0.15) {
+            if status != 0 { exit(status) }
             NSApp.terminate(nil)
         }
     }
 
     // MARK: - UI
 
-    private func rebuildUI(groups: [BindingFormatter.Group]) {
+    func rebuildUI(groups: [BindingFormatter.Group], visible: CGRect) {
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let lineHeight: CGFloat = 20
         let headerHeight: CGFloat = 28
@@ -156,14 +145,8 @@ public final class WhichKeyWindow: NSPanel {
         let height =
             titleHeight + CGFloat(totalLines) * lineHeight + CGFloat(groups.count) * (headerHeight + 8) + padding * 2
 
-        guard let screen = NSScreen.main else {
-            fputs("WhichKeyWindow: no main screen available for layout\n", stderr)
-            return
-        }
-        let x = screen.frame.maxX - width - 20
-        let y = screen.visibleFrame.minY + 20
-
-        setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        let frame = Self.popupFrame(content: CGSize(width: width, height: height), visible: visible)
+        setFrame(frame, display: false)
 
         let bg = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         bg.wantsLayer = true
@@ -171,7 +154,7 @@ public final class WhichKeyWindow: NSPanel {
         bg.layer?.cornerRadius = Style.Overlay.whichKeyCornerRadius
         bg.layer?.borderColor = Style.Overlay.accentBorder.cgColor
         bg.layer?.borderWidth = Style.Overlay.whichKeyBorderWidth
-        contentView = bg
+        OverlayShell.installContent(bg, in: self, size: bg.frame.size)
 
         // Title
         let title = NSTextField(labelWithString: "AeroSpace")
@@ -179,14 +162,14 @@ public final class WhichKeyWindow: NSPanel {
         title.textColor = Style.activeColor
         title.alignment = .center
         title.frame = NSRect(x: padding, y: height - padding - 20, width: width - padding * 2, height: 20)
-        contentView?.addSubview(title)
+        bg.addSubview(title)
 
         // Separator
         let sep = NSView(
             frame: NSRect(x: padding, y: height - padding - titleHeight, width: width - padding * 2, height: 1))
         sep.wantsLayer = true
         sep.layer?.backgroundColor = Style.separatorColor.cgColor
-        contentView?.addSubview(sep)
+        bg.addSubview(sep)
 
         // Groups
         var yPos = height - padding - titleHeight - 8
@@ -197,7 +180,7 @@ public final class WhichKeyWindow: NSPanel {
             header.textColor = Style.inactiveColor
             yPos -= headerHeight
             header.frame = NSRect(x: padding, y: yPos, width: width - padding * 2, height: headerHeight)
-            contentView?.addSubview(header)
+            bg.addSubview(header)
 
             for item in group.items {
                 yPos -= lineHeight
@@ -206,18 +189,26 @@ public final class WhichKeyWindow: NSPanel {
                 keyLabel.font = font
                 keyLabel.textColor = Style.keyColor
                 keyLabel.frame = NSRect(x: padding + 8, y: yPos, width: 80, height: lineHeight)
-                contentView?.addSubview(keyLabel)
+                bg.addSubview(keyLabel)
 
                 let cmdLabel = NSTextField(labelWithString: BindingFormatter.formatCmd(item.cmd))
                 cmdLabel.font = font
                 cmdLabel.textColor = Style.secondaryTextColor
                 cmdLabel.lineBreakMode = .byTruncatingTail
                 cmdLabel.frame = NSRect(x: padding + 100, y: yPos, width: width - padding - 108, height: lineHeight)
-                contentView?.addSubview(cmdLabel)
+                bg.addSubview(cmdLabel)
             }
 
             yPos -= 8
         }
+    }
+
+    static func popupFrame(content: CGSize, visible: CGRect) -> CGRect {
+        let margin = min(20, min(visible.width, visible.height) / 4)
+        let available = visible.insetBy(dx: margin, dy: margin)
+        let width = min(content.width, available.width)
+        return CGRect(
+            x: available.maxX - width, y: available.minY, width: width, height: min(content.height, available.height))
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -227,4 +218,55 @@ public final class WhichKeyWindow: NSPanel {
     }
 
     public override var canBecomeKey: Bool { true }
+}
+
+/// All scheduling and cancellation happen on the main queue. A poll cannot
+/// schedule its successor until the blocking CLI query has returned.
+final class ModeMonitor {
+    private let api: AerospaceCommandExecutor
+    private let target: String
+    private let dismiss: (Bool) -> Void
+    private let interval: TimeInterval
+    private var failures = 0
+    private var stopped = false
+    private var started = false
+
+    init(
+        api: AerospaceCommandExecutor, target: String, interval: TimeInterval = 0.15, dismiss: @escaping (Bool) -> Void
+    ) {
+        self.api = api
+        self.target = target
+        self.interval = interval
+        self.dismiss = dismiss
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        schedule(after: 2 * interval)
+    }
+
+    func stop() { stopped = true }
+
+    private func schedule(after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.stopped else { return }
+            let api = self.api
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let mode = api.getCurrentMode()
+                DispatchQueue.main.async { [weak self] in self?.receive(mode) }
+            }
+        }
+    }
+
+    private func receive(_ mode: String?) {
+        guard !stopped else { return }
+        failures = mode == nil ? failures + 1 : 0
+        if failures >= 3 || (mode != nil && mode != target) {
+            stop()
+            dismiss(mode == nil)
+        } else {
+            schedule(after: failures == 0 ? interval : 3 * interval)
+        }
+    }
 }

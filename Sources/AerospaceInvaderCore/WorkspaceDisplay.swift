@@ -64,20 +64,17 @@ public struct CompactLayout {
     /// Total window width for the current workspaces.
     public var totalWidth: CGFloat {
         guard !workspaces.isEmpty else { return outerPadding * 2 }
-        let pills = pillWidths.reduce(0) { $0 + $1 + compactSpacing }
-        // pills already includes trailing spacing for each item — remove last spacing
-        // then add outer chrome (matching WorkspaceWindow.layoutCompact's 16 + 8)
-        return 16 + pills - compactSpacing + 8
+        return pillWidths.reduce(0, +) + CGFloat(workspaces.count - 1) * compactSpacing + 2 * outerPadding
     }
 
-    public var windowHeight: CGFloat { compactHeight + 16 }
+    public var windowHeight: CGFloat { compactHeight + 2 * outerPadding }
 
     /// Window frame centered horizontally at the top of the given visible frame.
     public func windowFrame(in visibleFrame: CGRect) -> CGRect {
-        let w = totalWidth
-        let h = windowHeight
+        let w = min(totalWidth, visibleFrame.width)
+        let h = min(windowHeight, visibleFrame.height)
         let x = visibleFrame.midX - w / 2
-        let y = visibleFrame.maxY - h - 8
+        let y = max(visibleFrame.minY, visibleFrame.maxY - h - outerPadding)
         return CGRect(x: x, y: y, width: w, height: h)
     }
 

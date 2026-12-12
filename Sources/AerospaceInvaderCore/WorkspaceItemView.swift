@@ -35,6 +35,7 @@ public final class WorkspaceItemView: NSView {
     }()
 
     private var isDragging = false
+    private var exceededThreshold = false
     private var dragOffset: NSPoint = .zero
     private var mouseDownLocation: NSPoint = .zero
 
@@ -56,8 +57,12 @@ public final class WorkspaceItemView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 4
 
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        toolTip = workspace
         addSubview(label)
         NSLayoutConstraint.activate([
+            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -8),
             label.centerXAnchor.constraint(equalTo: centerXAnchor),
             label.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
@@ -100,6 +105,7 @@ public final class WorkspaceItemView: NSView {
     public override func mouseDown(with event: NSEvent) {
         guard isExpanded else { return }
 
+        exceededThreshold = false
         isDragging = true
         let loc = convert(event.locationInWindow, from: nil)
         dragOffset = NSPoint(x: loc.x, y: loc.y)
@@ -120,33 +126,33 @@ public final class WorkspaceItemView: NSView {
 
     public override func mouseDragged(with event: NSEvent) {
         guard isDragging, isExpanded, let sv = superview else { return }
+        _ = sv.autoscroll(with: event)
         let loc = sv.convert(event.locationInWindow, from: nil)
+        exceededThreshold = exceededThreshold || distance(to: loc) >= 5
+        guard exceededThreshold else { return }
         frame.origin = NSPoint(x: loc.x - dragOffset.x, y: loc.y - dragOffset.y)
         onDragMove?(NSPoint(x: frame.midX, y: frame.midY))
     }
 
+    private func distance(to point: CGPoint) -> CGFloat {
+        hypot(point.x - mouseDownLocation.x, point.y - mouseDownLocation.y)
+    }
+
+    func cancelGesture() {
+        guard isDragging else { return }
+        isDragging = false
+        NSCursor.pop()
+        alphaValue = 1
+        layer?.shadowOpacity = 0
+    }
+
     public override func mouseUp(with event: NSEvent) {
-        if isDragging {
-            let mouseUpLocation = superview?.convert(event.locationInWindow, from: nil) ?? .zero
-            let distance = hypot(mouseUpLocation.x - mouseDownLocation.x, mouseUpLocation.y - mouseDownLocation.y)
-
-            isDragging = false
-            NSCursor.pop()
-
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.15
-                self.animator().alphaValue = 1
-                self.layer?.shadowOpacity = 0
-            }
-
-            if distance < 5 {
-                onClick?(workspace)
-            } else {
-                onDragEnd?()
-            }
-        } else {
-            onClick?(workspace)
-        }
+        guard isDragging, let parent = superview else { return }
+        let loc = parent.convert(event.locationInWindow, from: nil)
+        let clicked = isExpanded && !exceededThreshold && distance(to: loc) < 5
+        cancelGesture()
+        onDragEnd?()
+        if clicked { onClick?(workspace) }
     }
 
     public override var mouseDownCanMoveWindow: Bool { false }

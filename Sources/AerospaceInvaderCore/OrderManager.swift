@@ -24,12 +24,7 @@ public final class OrderManager: WorkspaceOrderProvider {
         self.persisted = persisted
     }
 
-    /// Loads the saved workspace order from disk (thread-safe).
-    private func loadOrder() -> [String] {
-        persisted.loadOrder()
-    }
-
-    /// Saves a workspace order to disk (thread-safe, barrier-atomic).
+    /// Saves a workspace order atomically before returning.
     public func saveOrder(_ order: [String]) {
         persisted.saveOrder(order)
     }

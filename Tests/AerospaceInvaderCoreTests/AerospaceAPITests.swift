@@ -33,107 +33,112 @@ struct AerospaceAPITests {
         #expect(error.description.contains("timed out"))
     }
 
-    // MARK: - Mock API behavior
-
-    @Test("mock API returns configured workspaces")
-    func mockReturnsWorkspaces() {
-        let api = MockAerospaceAPI()
-        api.workspacesWithFocus = (["1", "2", "3"], "2")
-
-        let result = api.getWorkspacesWithFocus()
-        #expect(result.workspaces == ["1", "2", "3"])
-        #expect(result.focused == "2")
+    private func makeAPI(_ runner: ProcessRunner) -> AerospaceAPI {
+        let resolver = BinaryResolver()
+        resolver.setPathForTesting("/usr/bin/false")
+        return AerospaceAPI(resolver: resolver, runner: runner)
     }
 
-    @Test("mock API records workspace switches")
-    func mockRecordsSwitches() {
-        let api = MockAerospaceAPI()
-        api.switchToWorkspace("1")
-        api.switchToWorkspace("3")
-
-        #expect(api.switchedWorkspaces == ["1", "3"])
+    @Test("JSON keeps punctuation, whitespace and names containing delimiters")
+    func parseFocused() throws {
+        let runner = StubProcessRunner()
+        let api = makeAPI(runner)
+        let names =
+            #" [{"workspace":"A","workspace-is-focused":false},{"workspace":" B|C ","workspace-is-focused":true}] "#
+        runner.cannedOutput[AerospaceAPI.workspaceArguments.joined(separator: " ")] = names
+        let result = try api.readWorkspaces()
+        #expect(result.workspaces == ["A", " B|C "])
+        #expect(result.focused == " B|C ")
+        #expect(
+            runner.recordedCommands == [
+                [
+                    "list-workspaces", "--monitor", "all", "--empty", "no",
+                    "--format", "%{workspace}%{workspace-is-focused}", "--json"
+                ]
+            ])
     }
 
-    @Test("mock API getNonEmptyWorkspaces returns workspace list")
-    func mockNonEmpty() {
-        let api = MockAerospaceAPI()
-        api.workspacesWithFocus = (["A", "B"], "A")
-
-        #expect(api.getNonEmptyWorkspaces() == ["A", "B"])
+    @Test("A successful empty result differs from missing data")
+    func parseEmpty() throws {
+        let empty = try AerospaceAPI.parseWorkspaceOutput("[]")
+        #expect(empty.workspaces.isEmpty)
+        #expect(empty.focused == nil)
+        let occupied = try AerospaceAPI.parseWorkspaceOutput(#"[{"workspace":"A","workspace-is-focused":false}]"#)
+        #expect(occupied.focused == nil)
+        #expect(occupied.workspaces == ["A"])
     }
 
-    @Test("mock API getCurrentWorkspace returns focused")
-    func mockCurrentWorkspace() {
-        let api = MockAerospaceAPI()
-        api.workspacesWithFocus = (["A", "B"], "B")
-
-        #expect(api.getCurrentWorkspace() == "B")
-    }
-
-    @Test("mock API ensureEnabled returns configured result")
-    func mockEnsureEnabled() {
-        let api = MockAerospaceAPI()
-        api.ensureEnabledResult = .failure(.notInstalled)
-
-        let result = api.ensureEnabled()
-        if case .failure(let error) = result {
-            #expect(error.description.contains("not installed"))
-        } else {
-            Issue.record("Expected failure")
+    @Test("Invalid responses leave the last good file and cache intact")
+    func preserveOrder() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let disk = PersistedState(directory: url.path)
+        let runner = StubProcessRunner()
+        let navigator = WorkspaceNavigator(api: makeAPI(runner), orderProvider: OrderManager(persisted: disk))
+        let key = AerospaceAPI.workspaceArguments.joined(separator: " ")
+        disk.saveOrder(["C", "A", "B"])
+        let good =
+            #"[{"workspace":"A","workspace-is-focused":true},{"workspace":"B","workspace-is-focused":false},{"workspace":"C","workspace-is-focused":false}]"#
+        runner.cannedOutput[key] = good
+        navigator.refreshCache()
+        let path = URL(fileURLWithPath: disk.orderFilePath)
+        let bytes = try Data(contentsOf: path)
+        for raw: String? in [
+            nil, "", "invalid", #"[{"workspace":"A","workspace-is-focused":true},{}]"#,
+            #"[{"workspace":"A","workspace-is-focused":true},{"workspace":"B","workspace-is-focused":true}]"#,
+            #"[{"workspace":"","workspace-is-focused":false}]"#,
+            #"[{"workspace":"A","workspace-is-focused":true},{"workspace":"A","workspace-is-focused":false}]"#
+        ] {
+            runner.cannedOutput[key] = raw
+            navigator.refreshCache()
+            #expect(try Data(contentsOf: path) == bytes)
+            #expect(navigator.getStateForTesting().order == ["C", "A", "B"])
+            #expect(navigator.getStateForTesting().focused == "A")
         }
+        runner.cannedOutput[key] = good
+        navigator.refreshCache()
+        #expect(disk.loadOrder() == ["C", "A", "B"])
+        runner.cannedOutput[key] = "[]"
+        navigator.refreshCache()
+        #expect(disk.loadOrder().isEmpty)
     }
 
-    @Test("mock API with not installed returns empty workspaces")
-    func mockNotInstalled() {
-        let api = MockAerospaceAPI()
-        api.isInstalled = false
-        api.workspacesWithFocus = ([], nil)
-
-        #expect(api.getNonEmptyWorkspaces().isEmpty)
-        #expect(api.getCurrentWorkspace() == nil)
+    @Test("Only a disabled daemon triggers enable, followed by a second health check")
+    func startup() {
+        let runner = ScriptRunner()
+        let api = makeAPI(runner)
+        for error in [AerospaceError.timeout, .notRunning, .commandFailed("other")] {
+            runner.responses = [.failure(error)]
+            runner.commands = []
+            #expect(throws: error) { try api.ensureEnabled().get() }
+            #expect(runner.commands == [["list-workspaces", "--focused"]])
+        }
+        runner.commands = []
+        runner.responses = [.failure(.disabled), .success(""), .failure(.timeout)]
+        #expect(throws: AerospaceError.timeout) { try api.ensureEnabled().get() }
+        #expect(
+            runner.commands == [
+                ["list-workspaces", "--focused"], ["enable", "on"], ["list-workspaces", "--focused"]
+            ])
     }
 
-    // MARK: - Workspace output parsing
-
-    @Test("parse empty output yields no workspaces")
-    func parseEmpty() {
-        let result = AerospaceAPI.parseWorkspaceOutput("")
-        #expect(result.workspaces.isEmpty)
-        #expect(result.focused == nil)
+    @Test("Commands record success, failure and the exact workspace name")
+    func commands() throws {
+        let runner = StubProcessRunner()
+        let api = makeAPI(runner)
+        runner.cannedOutput["workspace -- -B"] = ""
+        try api.select("-B")
+        #expect(throws: AerospaceError.self) { try api.toggleWorkspace() }
+        #expect(runner.recordedCommands == [["workspace", "--", "-B"], ["workspace-back-and-forth"]])
     }
+}
 
-    @Test("parse identifies the focused workspace")
-    func parseFocused() {
-        let result = AerospaceAPI.parseWorkspaceOutput("A|false\nB|true\nC|false")
-        #expect(result.workspaces == ["A", "B", "C"])
-        #expect(result.focused == "B")
-    }
-
-    @Test("parse with no focused line yields nil focus")
-    func parseNoFocus() {
-        let result = AerospaceAPI.parseWorkspaceOutput("A|false\nB|false")
-        #expect(result.workspaces == ["A", "B"])
-        #expect(result.focused == nil)
-    }
-
-    @Test("parse with multiple focused lines takes the last")
-    func parseMultipleFocused() {
-        let result = AerospaceAPI.parseWorkspaceOutput("A|true\nB|true")
-        #expect(result.workspaces == ["A", "B"])
-        #expect(result.focused == "B")
-    }
-
-    @Test("parse drops malformed lines")
-    func parseMalformed() {
-        let result = AerospaceAPI.parseWorkspaceOutput("A|true\nB\n\nC|false")
-        #expect(result.workspaces == ["A", "C"])
-        #expect(result.focused == "A")
-    }
-
-    @Test("parse tolerates CRLF and surrounding whitespace")
-    func parseWhitespace() {
-        let result = AerospaceAPI.parseWorkspaceOutput("A|false\r\n B | true \r\nC|false")
-        #expect(result.workspaces == ["A", "B", "C"])
-        #expect(result.focused == "B")
+private final class ScriptRunner: ProcessRunner {
+    var commands: [[String]] = []
+    var responses: [Result<String, AerospaceError>] = []
+    override func execute(executable: String, arguments: [String], captureOutput: Bool = true) throws -> String {
+        commands.append(arguments)
+        guard !responses.isEmpty else { throw AerospaceError.commandFailed("unexpected call") }
+        return try responses.removeFirst().get()
     }
 }

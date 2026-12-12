@@ -15,12 +15,17 @@ jobs:
     concurrency:
       group: release-please-main
       cancel-in-progress: false
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - id: release
         uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          release-type: simple
+          # Manifest mode also updates the version in main.swift.
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
 
       # Release Please opens its pull request with GITHUB_TOKEN, so that pull
       # request's workflow runs wait for a maintainer's approval and the
@@ -61,3 +66,15 @@ jobs:
           done
           echo "::error::No runner-policy run started for $RELEASE_BRANCH within 20 minutes."
           exit 1
+
+  # Release Please creates the release with GITHUB_TOKEN, so a release event
+  # never starts another workflow run. Call the packaging workflow directly
+  # with the tag release-please reported instead.
+  package:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+    with:
+      tag_name: ${{ needs.release-please.outputs.tag_name }}
